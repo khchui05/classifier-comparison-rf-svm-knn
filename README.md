@@ -15,6 +15,41 @@ sizes, with three random trials each.
 
 That's **81 experiments** (3 datasets × 3 models × 3 train/test partitions × 3 trials).
 
+The **[final project](#final-project-five-classifiers-four-datasets)** extends this to five
+classifiers and four datasets (180 experiments), adding ROC AUC and significance tests.
+The sections after it describe the original three-classifier version.
+
+---
+
+## Final Project: Five Classifiers, Four Datasets
+
+Adds **Logistic Regression (LR)** and **Boosted Trees (BST)** as classifiers and
+**Adult** (UCI #2, income > $50K) as a dataset. Bank and Adult are stratified subsamples of
+5,000 rows. The first version used 10,000 Bank rows and a slightly larger SVM grid, so its
+Bank and SVM numbers differ a little.
+
+| Model | Mean test accuracy | Mean test AUC | Mean accuracy rank | Mean AUC rank |
+|---|---|---|---|---|
+| RF | **0.864** | **0.841** | 2.67 | **1.67** |
+| BST | 0.863 | 0.823 | **2.42** | 2.33 |
+| SVM | 0.860 | 0.810 | 2.75 | 3.50 |
+| KNN | 0.858 | 0.795 | 3.75 | 4.17 |
+| LR | 0.851 | 0.809 | 3.08 | 3.33 |
+
+*Averaged over 4 datasets × 3 partitions × 3 trials. Rank 1 = best.*
+
+- **Tree ensembles do best overall.** RF has the highest mean accuracy and AUC, and BST has the
+  best mean accuracy rank.
+- **The best model still depends on the dataset.** By mean accuracy rank: RF on Wine, BST on
+  Adult, SVM on Bank, LR on Student. The Student differences aren't statistically significant.
+- **More data helps.** Going from 20% to 80% training data raised accuracy in 18 of 20
+  dataset–classifier pairs and AUC in all 20.
+
+![Classifier ranks by accuracy and AUC](final_project/figures/fig_rank_heatmap.png)
+
+- Notebook: [`final_project/118proj.ipynb`](final_project/118proj.ipynb)
+- Report (LaTeX source): [`report/main.tex`](report/main.tex)
+
 ---
 
 ## Research Question
@@ -118,6 +153,13 @@ best hyperparameters, and saves them to `results.csv`.
 │   ├── test_accuracy_by_partition.png
 │   ├── test_accuracy_by_trial.csv   # All 81 runs
 │   └── test_accuracy_summary.csv    # Mean ± SD per dataset/model/partition
+├── final_project/                   # Final version: 5 classifiers × 4 datasets
+│   ├── 118proj.ipynb                # Full experiment and analysis
+│   ├── make_figures.py              # Rebuilds the report figures and LaTeX tables
+│   ├── checkpoint.pkl, cv_store.pkl # Saved runs, so nothing has to be retrained
+│   ├── *.csv                        # Per-run results, summaries, ranks, significance tests
+│   └── figures/
+├── report/                          # LaTeX source and figures for the written report
 ├── requirements.txt
 └── README.md
 ```
@@ -132,6 +174,19 @@ jupyter notebook 01-ClassifierComparison.ipynb
 ```
 
 The full grid search (81 runs) takes a while, mostly because of SVM on the Bank dataset.
+
+For the final project, run from inside its folder so it finds the saved results:
+
+```bash
+cd final_project
+jupyter notebook 118proj.ipynb            # loads saved results; set RUN_EXPERIMENTS = True to retrain
+python make_figures.py checkpoint.pkl     # rebuilds figures/ and tables/
+```
+
+To retrain from scratch, also move `checkpoint.pkl` out of the folder first. Otherwise the
+notebook resumes from it and skips every finished run.
+
+To compile the report, put `neurips_2023.sty` (from the NeurIPS 2023 style files) in `report/`.
 
 ---
 

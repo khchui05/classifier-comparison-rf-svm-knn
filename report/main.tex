@@ -1,0 +1,608 @@
+\documentclass{article}
+
+% Course report typeset with the NeurIPS 2023 style.
+% [preprint] shows the author block and removes the review line numbers.
+% Put the official neurips_2023.sty (from the NeurIPS 2023 style-file zip / Overleaf template)
+% in the same folder as this file.
+\usepackage[preprint]{neurips_2023}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % figures
+\usepackage{amsmath}        % equations
+\usepackage{multirow}       % merged table cells
+\usepackage{placeins}       % \FloatBarrier keeps appendix figures in their section
+
+\title{Revisiting Caruana and Niculescu-Mizil (2006): An Empirical Comparison of Five Supervised Classifiers on Four UCI Binary Classification Problems}
+
+\author{%
+  Your Name \\
+  COGS 118A: Supervised Machine Learning Algorithms\\
+  University of California, San Diego\\
+  La Jolla, CA 92093 \\
+  \texttt{your-email@ucsd.edu} \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We replicate, at a smaller scale, the large empirical study of supervised learning algorithms by \citet{caruana2006}. Five classifiers from that study---random forests (RF), support vector machines with an RBF kernel (SVM), $k$-nearest neighbours (KNN), logistic regression (LR) and boosted decision trees (BST)---are trained on four binary classification problems from the UCI repository: Bank Marketing, Wine Quality, Student Performance and Adult. Each classifier is evaluated on three train/test partitions (20/80, 50/50 and 80/20), each repeated over three random trials, with hyper-parameters selected by 5-fold stratified cross-validation inside the training set. This gives 180 grid searches and roughly 10{,}000 fitted models. We report training, validation and test accuracy, test ROC AUC, a majority-class baseline and paired significance tests. Averaged over all datasets and partitions, test accuracy orders the classifiers RF ($0.864$) $>$ BST ($0.863$) $>$ SVM ($0.860$) $>$ KNN ($0.858$) $>$ LR ($0.851$), the same order the original paper reports for these five methods. Tree ensembles also win on rank: BST has the best mean accuracy rank (2.42) and RF the best mean AUC rank (1.67). More training data raised test accuracy in 18 of 20 dataset--classifier pairs and test AUC in all 20, with the largest gains on the hardest problem (Wine, up to a 29\% reduction in test error). We also show that accuracy alone is misleading on imbalanced data: in 15 of the 180 runs the tuned model only matched the majority-class baseline.
+\end{abstract}
+
+\section{Introduction}
+
+Choosing a learning algorithm for a new problem is still mostly an empirical question. The No Free Lunch theorem \citep{wolpert1996} rules out a single best algorithm for every problem, but large benchmark studies show that some methods are reliably strong in practice. The most cited of these is the study by \citet{caruana2006}, who compared ten supervised learners on eleven binary problems with eight performance metrics. Their main conclusions were that boosted trees, random forests and bagged trees are the strongest methods overall; that SVMs and neural networks are competitive, especially after calibration; and that naive Bayes, logistic regression, single decision trees and memory-based learning (KNN) perform worst on average. A follow-up study on high-dimensional data reached broadly similar conclusions \citep{caruana2008}.
+
+Implementations, datasets and hardware have changed since 2006. This project asks whether the main trends of \citet{caruana2006} still hold when five of the same classifiers are re-implemented with a modern library \citep{pedregosa2011} and evaluated on four public UCI datasets \citep{dua2019}, one of which (Adult) was also used in the original study. Following the course guidelines, we focus on two comparisons:
+\begin{enumerate}
+  \item[(a)] \textbf{Across classifiers:} for each dataset and partition, which classifier is best, and is the overall ranking consistent with the paper (for example, random forests performing well)?
+  \item[(b)] \textbf{Across training-set sizes:} for each classifier, does test accuracy increase (and test error decrease) as the training share grows from 20\% to 80\%?
+\end{enumerate}
+
+\paragraph{Contributions.} (i) A leakage-aware experimental pipeline in which every preprocessing step is fit inside cross-validation, applied to 5 classifiers $\times$ 4 datasets $\times$ 3 partitions $\times$ 3 trials. (ii) A full report of training, cross-validation and test accuracy, the selected hyper-parameters for every run, and train/validation curves over every hyper-parameter value tried. (iii) A rank-based comparison in the style of \citet{caruana2006}, reported with both a threshold metric (accuracy) and a rank metric (ROC AUC), against a majority-class baseline and backed by paired significance tests. (iv) A discussion of where our results agree or disagree with the original paper, and why.
+
+\section{Data and problem description}
+\label{sec:data}
+
+All four datasets come from the UCI Machine Learning Repository \citep{dua2019} and were loaded with the \texttt{ucimlrepo} package. Each is turned into a binary problem as the project requires. Table~\ref{tab:data} summarises them.
+
+\begin{table}[t]
+  \caption{Datasets after preprocessing. ``Rows used'' is the number of examples available to the train/test splits. The baseline is the accuracy of always predicting the majority class.}
+  \label{tab:data}
+  \centering
+  \small
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lrrrrlrr}
+    \toprule
+    Dataset & Original rows & Rows used & Numeric & Categorical & Positive class & \% pos. & Baseline \\
+    \midrule
+    Bank Marketing \citep{moro2014}   & 45{,}211 & 5{,}000 & 6  & 9  & subscribed a term deposit & 11.7 & 0.883 \\
+    Wine Quality \citep{cortez2009}   & 6{,}497  & 6{,}497 & 11 & 0  & quality $\geq 7$           & 19.7 & 0.803 \\
+    Student Perf.\ \citep{cortez2008} & 649      & 649     & 13 & 17 & final grade $G3 \geq 10$   & 84.6 & 0.846 \\
+    Adult \citep{kohavi1996}          & 48{,}842 & 5{,}000 & 5  & 7  & income $> \$50$K           & 23.9 & 0.761 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\paragraph{Bank Marketing.} The task is to predict whether a client of a Portuguese bank subscribes to a term deposit after a phone campaign. We drop the \texttt{duration} attribute because the call length is only known after the outcome; the dataset documentation warns that it leaks the label. Missing categorical values (job, education, contact, previous outcome) are kept as an explicit \texttt{"unknown"} category.
+
+\paragraph{Wine Quality.} We use all 6{,}497 red and white Vinho Verde wines, described by 11 physico-chemical measurements. The 0--10 quality score is binarised as ``good'' (quality $\geq 7$) versus the rest. This is the only dataset with no categorical features.
+
+\paragraph{Student Performance.} The task is to predict whether a secondary-school student passes Portuguese (final grade $G3 \geq 10$ out of 20) from demographic, social and school-related attributes. We drop the first- and second-period grades $G1$ and $G2$: they are almost the same as $G3$ and would turn the task into copying an earlier grade \citep{cortez2008}. With 649 rows and 85\% positives, this is the smallest and most imbalanced problem: the minority class (fail) has only 100 examples.
+
+\paragraph{Adult.} The task is to predict whether a person's income exceeds \$50K from 1994 US census attributes. This is the same ADULT problem used by \citet{caruana2006}. We merge the original training and test files, strip the trailing ``.'' that the test file adds to labels, map ``?'' to \texttt{"unknown"}, and drop \texttt{fnlwgt} (a census sampling weight, not a property of the person) and \texttt{education} (a one-to-one duplicate of \texttt{education-num}).
+
+\paragraph{Subsampling.} Bank and Adult are stratified-subsampled to 5{,}000 rows with a fixed seed. This matches the 5{,}000 training cases \citet{caruana2006} drew for every problem, and keeps the SVM and KNN grid searches tractable. As a result, our 80/20 partition trains on 4{,}000 examples, the same number the original study used to train each model. The four problems differ in size (649 to 6{,}497 rows), feature type (all-numeric to mostly categorical), dimensionality after one-hot encoding (11 to roughly 90 columns) and class balance (12\% to 85\% positive).
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Classifiers and hyper-parameter grids}
+
+We use five of the ten algorithms of \citet{caruana2006}, all from scikit-learn 1.x \citep{pedregosa2011}. Table~\ref{tab:grids} lists the grids next to the ones used in the paper. Our grids are smaller, in line with the project guidelines that the paper's settings are a guide rather than a requirement.
+
+\begin{table}[t]
+  \caption{Classifiers and hyper-parameter grids searched by 5-fold cross-validation, compared with \citet{caruana2006}.}
+  \label{tab:grids}
+  \centering
+  \footnotesize
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lp{4.6cm}p{4.6cm}p{4.2cm}}
+    \toprule
+    Name & Implementation & Our grid & Caruana \& Niculescu-Mizil (2006) \\
+    \midrule
+    RF  & \texttt{RandomForestClassifier}, 500 trees & \texttt{max\_features} $\in\{1,2,4,6,8,10\}$ (6) & 1024 trees; features per split $\in\{1,2,4,6,8,12,16,20\}$ \\
+    SVM & \texttt{SVC}, RBF kernel & $C\in\{0.01,0.1,1,10\}$, $\gamma\in\{0.001,0.01,0.1,1\}$ (16) & linear, poly-2/3, RBF; $C\in[10^{-7},10^{3}]$ \\
+    KNN & \texttt{KNeighborsClassifier}, Euclidean & $k\in\{1,3,5,9,15,25,35,51\}$, uniform / distance weights (16) & 26 values of $k$ up to $|$train$|$; distance-weighted variants \\
+    LR  & \texttt{LogisticRegression}, L2 & $C\in\{10^{-4},\dots,10^{3}\}$ (8) & ridge parameter $10^{-8}$ to $10^{4}$ \\
+    BST & \texttt{HistGradientBoostingClassifier}, 200 iterations & learning rate $\in\{0.03,0.1,0.3\}$, max depth $\in\{2,4,8\}$ (9) & AdaBoost on full trees, 2--2048 steps \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\paragraph{Random forests} average many decorrelated decision trees, each grown on a bootstrap sample and restricted to a random subset of \texttt{max\_features} candidate features at every split \citep{breiman2001}. Trees are grown to full depth, so training accuracy is expected to be close to 100\%.
+
+\paragraph{Support vector machines} find the maximum-margin separating hyperplane in the feature space of the kernel $K(\mathbf{x},\mathbf{x}')=\exp(-\gamma\|\mathbf{x}-\mathbf{x}'\|^2)$ by minimising $\tfrac12\|\mathbf{w}\|^2 + C\sum_i \xi_i$ subject to $y_i(\mathbf{w}^\top\phi(\mathbf{x}_i)+b)\geq 1-\xi_i$ \citep{cortes1995}. $C$ trades margin width against training errors, and $\gamma$ sets the kernel width. Large $C$ and large $\gamma$ both make the model more flexible.
+
+\paragraph{$k$-nearest neighbours} predicts the majority (uniform weights) or inverse-distance-weighted vote of the $k$ closest training points. Small $k$ gives low bias and high variance. With distance weighting, every training point is its own nearest neighbour, so training accuracy is always 100\%.
+
+\paragraph{Logistic regression} models $P(y=1\mid\mathbf{x})=\sigma(\mathbf{w}^\top\mathbf{x}+b)$ and minimises the cross-entropy plus $\tfrac{1}{2C}\|\mathbf{w}\|^2$. It is the only linear model in the study.
+
+\paragraph{Boosted trees} fit an additive ensemble of shallow regression trees stage-wise, each new tree following the negative gradient of the logistic loss, with shrinkage given by the learning rate \citep{friedman2001}. \citet{caruana2006} boosted full decision trees with AdaBoost. We use gradient boosting, the modern descendant (histogram-based, as in LightGBM \citep{ke2017}), and treat it as the same classifier family; Section~\ref{sec:paper} discusses the consequences.
+
+\subsection{Preprocessing pipeline}
+
+Each classifier is wrapped in a scikit-learn \texttt{Pipeline}. A \texttt{ColumnTransformer} one-hot encodes categorical columns (unseen categories are ignored at test time) and, for the scale-sensitive models (SVM, KNN, LR), standardises numeric columns to zero mean and unit variance. RF and BST receive unscaled numeric features, as in the original study. Because the pipeline is refit on each cross-validation training fold, no statistics from validation or test data reach the model.
+
+\subsection{Experimental protocol}
+
+For every dataset $\times$ classifier $\times$ partition $p\in\{0.2,0.5,0.8\}$ $\times$ trial $t\in\{0,1,2\}$:
+\begin{enumerate}
+  \item The data are split into a training set (fraction $p$) and a test set (fraction $1-p$) with a stratified random split seeded by $t$. All classifiers therefore see \emph{identical} splits within a trial, which makes the comparison between classifiers paired.
+  \item A grid search with 5-fold stratified cross-validation (shuffled, seeded by $t$) is run on the training set only. The hyper-parameters with the highest mean validation accuracy are selected; validation AUC and mean training-fold accuracy are recorded for every grid point.
+  \item The selected configuration is refit on the whole training set. We record its \emph{training accuracy}, its \emph{cross-validation accuracy}, and its \emph{test accuracy} and \emph{test ROC AUC} on the held-out test set.
+\end{enumerate}
+This gives $4\times5\times3\times3=180$ grid searches. With 55 grid points over the five classifiers, 5 folds and one refit each, about 10{,}000 models are trained in total.
+
+\paragraph{Metrics.} Accuracy is $\frac{1}{n}\sum_i \mathbb{1}[\hat y_i = y_i]$ at the default threshold, the same threshold metric used by \citet{caruana2006}. Because accuracy depends on class balance, we always report it next to the majority-class baseline $\max(\pi, 1-\pi)$, where $\pi$ is the positive rate of the training split. We also report ROC AUC, the probability that a random positive is scored above a random negative. It is one of the paper's three ordering metrics and does not depend on the threshold or the class balance. AUC is computed from \texttt{decision\_function} for SVM, LR and BST and from \texttt{predict\_proba} for RF and KNN.
+
+\paragraph{Rankings and normalised scores.} Following \citet{caruana2006}, classifiers are ranked within each dataset $\times$ partition by mean test score over the three trials (1 = best; ties share the better rank), and ranks are then averaged. As a scale-free summary we also compute the paper's normalised score
+\begin{equation}
+  \tilde{s} = \frac{s - s_{\text{baseline}}}{s_{\text{best}} - s_{\text{baseline}}},
+\end{equation}
+where $s_{\text{best}}$ is the best mean accuracy observed on that dataset $\times$ partition. A score of 0 means no better than predicting the majority class, and 1 means the best classifier.
+
+\paragraph{Significance.} For each dataset we compare the classifier with the best mean accuracy rank against each of the other four over the 9 paired runs (3 partitions $\times$ 3 trials) using a paired $t$-test and a Wilcoxon signed-rank test, as the paper does with paired $t$-tests. With 9 pairs the smallest attainable Wilcoxon $p$-value is $0.0039$.
+
+\section{Experiments}
+\label{sec:exp}
+
+All 180 runs completed in 5 minutes 16 seconds on a laptop CPU (grid searches parallelised over cores). Mean wall-clock time per grid search was 0.11\,s for LR, 0.50\,s for KNN, 2.2\,s for SVM, 2.5\,s for BST and 2.8\,s for RF. Complete per-run results, including the hyper-parameters selected in each trial, are in Appendix~\ref{app:full}.
+
+\subsection{Overall ranking of the classifiers}
+
+\begin{table}[t]
+  \caption{Overall results averaged over 4 datasets $\times$ 3 partitions $\times$ 3 trials. Ranks are computed per dataset $\times$ partition and then averaged (lower is better). The normalised accuracy excludes Student Performance, where no classifier is far enough above the baseline for the ratio to be stable (Section~\ref{sec:imbalance}). The last column is the uncalibrated normalised accuracy reported by \citet{caruana2006} (their Table 2, ACC column), with the rank among these five methods in brackets.}
+  \label{tab:overall}
+  \centering
+  \small
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lcccccc}
+    \toprule
+    Classifier & Mean test acc. & Mean acc.\ rank & Norm.\ acc.\ (excl.\ Student) & Mean test AUC & Mean AUC rank & Paper ACC (rank) \\
+    \midrule
+    RF  & \textbf{0.8642} & 2.67 & 0.844 & \textbf{0.8405} & \textbf{1.67} & .872 (1) \\
+    BST & 0.8627 & \textbf{2.42} & 0.818 & 0.8233 & 2.33 & .834 (2) \\
+    SVM & 0.8603 & 2.75 & \textbf{0.856} & 0.8103 & 3.50 & .817 (3) \\
+    KNN & 0.8584 & 3.75 & 0.607 & 0.7950 & 4.17 & .756 (4) \\
+    LR  & 0.8511 & 3.08 & 0.584 & 0.8090 & 3.33 & .636 (5) \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+Table~\ref{tab:overall} gives the headline result. Ordered by mean test accuracy, the classifiers are RF $>$ BST $>$ SVM $>$ KNN $>$ LR. This is exactly the order of the uncalibrated accuracy scores that \citet{caruana2006} report for these five methods. The two tree ensembles also lead on rank: BST has the best mean accuracy rank (2.42) and RF the best mean AUC rank (1.67), with BST second (2.33). The paper itself puts boosted trees first and random forests a close second overall. KNN is last on both rank measures. LR ranks low, as in the paper, but beats KNN on rank because it does well on the two datasets whose signal is mostly linear (Bank and Student).
+
+The differences in mean accuracy are small (1.3 percentage points between first and last) because all four datasets have a high baseline. The ranks and the AUC scores separate the methods more clearly. Figure~\ref{fig:rank} shows the full rank table behind these averages.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_rank_heatmap.pdf}
+  \caption{Comparison (a): rank of each classifier within every dataset $\times$ partition, by mean test accuracy (left) and mean test ROC AUC (right) over three trials. Colour encodes rank (dark = 1st); the number in each cell is the score itself, and the best classifier in each row is in bold.}
+  \label{fig:rank}
+\end{figure}
+
+\subsection{Comparison (a): classifiers on each dataset and partition}
+
+\begin{table}[t]
+  \caption{Mean test accuracy over three trials for every dataset and partition. Bold = best classifier in the row. ``Base.'' is the majority-class accuracy on the test split. Standard deviations are in Appendix~\ref{app:full}.}
+  \label{tab:acc}
+  \centering
+  \small
+  \begin{tabular}{llcccccc}
+    \toprule
+    Dataset & Train/test & Base. & RF & SVM & KNN & LR & BST \\
+    \midrule
+\multirow{3}{*}{Bank Marketing} & 20/80 & 0.883 & 0.8906 & \textbf{0.8909} & 0.8822 & 0.8856 & 0.8893 \\
+ & 50/50 & 0.883 & 0.8856 & \textbf{0.8915} & 0.8867 & 0.8896 & 0.8869 \\
+ & 80/20 & 0.883 & 0.8903 & 0.8937 & 0.8843 & \textbf{0.8950} & 0.8903 \\
+\midrule
+\multirow{3}{*}{Wine Quality} & 20/80 & 0.803 & \textbf{0.8444} & 0.8265 & 0.8403 & 0.8149 & 0.8354 \\
+ & 50/50 & 0.803 & \textbf{0.8728} & 0.8572 & 0.8669 & 0.8158 & 0.8612 \\
+ & 80/20 & 0.803 & \textbf{0.8892} & 0.8718 & 0.8810 & 0.8100 & 0.8790 \\
+\midrule
+\multirow{3}{*}{Student Performance} & 20/80 & 0.846 & 0.8468 & 0.8462 & 0.8417 & \textbf{0.8494} & 0.8160 \\
+ & 50/50 & 0.846 & 0.8462 & 0.8472 & \textbf{0.8585} & 0.8482 & 0.8482 \\
+ & 80/20 & 0.846 & 0.8513 & 0.8513 & 0.8487 & 0.8641 & \textbf{0.8667} \\
+\midrule
+\multirow{3}{*}{Adult} & 20/80 & 0.761 & 0.8425 & 0.8432 & 0.8306 & 0.8427 & \textbf{0.8534} \\
+ & 50/50 & 0.761 & 0.8477 & 0.8500 & 0.8363 & 0.8477 & \textbf{0.8585} \\
+ & 80/20 & 0.761 & 0.8627 & 0.8543 & 0.8430 & 0.8497 & \textbf{0.8673} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_comparison_a.pdf}
+  \caption{Comparison (a): test accuracy of the five classifiers on each dataset and partition (mean $\pm$ 1 standard deviation over three trials). The dashed line is the majority-class baseline. Note the different $y$-axis ranges: on Bank and Student every classifier is within a few points of the baseline.}
+  \label{fig:compa}
+\end{figure}
+
+Table~\ref{tab:acc} and Figure~\ref{fig:compa} break the comparison down by dataset. Table~\ref{tab:sig} gives the paired significance tests.
+
+\paragraph{Wine Quality} is the cleanest case and agrees closely with the paper. RF is best on all three partitions (0.844, 0.873, 0.889), followed by KNN, BST, SVM and LR in the same order every time. RF beats every other classifier in at least 8 of the 9 paired runs ($p\leq 0.008$ for all four comparisons). LR barely beats the baseline (0.810--0.816 against 0.803): the relation between the chemical measurements and quality is non-linear, and LR's training accuracy (about 0.82) shows that it underfits. KNN ranks second here, which supports the course's observation that ``KNN is not necessarily very bad'': with 11 standardised continuous features, distance-weighted KNN with $k$ between 15 and 51 is very competitive.
+
+\paragraph{Adult} favours boosting. BST is best on all three partitions (0.853, 0.859, 0.867) and significantly better than every other method (9/9 paired wins against SVM, KNN and LR, 8/9 against RF; all $p\leq 0.008$). RF is second at 80/20 (0.863), and KNN is last throughout. All five methods are 7--11 points above the 0.761 baseline, so the ranking here is meaningful.
+
+\paragraph{Bank Marketing} is hard to judge by accuracy. All classifiers lie between 0.882 and 0.895 against a baseline of 0.883: the campaign outcome is hard to predict once call duration is removed. SVM has the best mean rank (1.33) and is significantly more accurate than RF, KNN and BST, but the margins are only 0.3--0.8 points. This is a statistically detectable but practically small difference. AUC gives a different picture: RF (0.746--0.760) and BST (0.731--0.757) rank the clients best, while SVM is mid-table and KNN last (Figure~\ref{fig:rank}, right). The ensembles therefore order clients by likelihood better, even though SVM wins on accuracy at the 0.5 threshold.
+
+\paragraph{Student Performance} is too small and imbalanced to separate the methods by accuracy. No comparison is significant (all $p>0.19$), and several models sit exactly at the 0.846 baseline (Section~\ref{sec:imbalance}). LR has the best mean accuracy rank, which fits a small dataset where a strongly regularised linear model has the lowest variance. By AUC, however, RF is best on all three partitions (0.782, 0.826, 0.862).
+
+\begin{table}[t]
+  \caption{Paired significance tests over the 9 runs (3 partitions $\times$ 3 trials) per dataset. ``Best'' is the classifier with the lowest mean accuracy rank on that dataset. Mean diff.\ is its accuracy minus the other classifier's. Wins counts runs in which it was strictly more accurate. 16 tests are run without multiple-comparison correction, so $p$-values near $0.05$ should be read with care \citep{caruana2006}.}
+  \label{tab:sig}
+  \centering
+  \small
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{llcccc|llcccc}
+    \toprule
+    Best & vs & Diff. & Wins & $t$-test $p$ & Wilcoxon $p$ & Best & vs & Diff. & Wins & $t$-test $p$ & Wilcoxon $p$ \\
+    \midrule
+    \multicolumn{6}{l}{\emph{Bank Marketing}} & \multicolumn{6}{l}{\emph{Wine Quality}} \\
+    SVM & RF  & .0032 & 7/9 & .022 & .039 & RF & SVM & .0170 & 9/9 & $<$.001 & .004 \\
+    SVM & KNN & .0076 & 9/9 & .002 & .004 & RF & KNN & .0061 & 8/9 & .001 & .008 \\
+    SVM & LR  & .0020 & 6/9 & .248 & .250 & RF & LR  & .0552 & 9/9 & $<$.001 & .004 \\
+    SVM & BST & .0031 & 7/9 & .010 & .016 & RF & BST & .0103 & 9/9 & $<$.001 & .004 \\
+    \midrule
+    \multicolumn{6}{l}{\emph{Student Performance}} & \multicolumn{6}{l}{\emph{Adult}} \\
+    LR & RF  & .0058 & 3/9 & .210 & .250 & BST & RF  & .0088 & 8/9 & .001 & .008 \\
+    LR & SVM & .0057 & 5/9 & .293 & .375 & BST & SVM & .0106 & 9/9 & $<$.001 & .004 \\
+    LR & KNN & .0043 & 6/9 & .345 & .406 & BST & KNN & .0231 & 9/9 & $<$.001 & .004 \\
+    LR & BST & .0103 & 6/9 & .194 & .262 & BST & LR  & .0130 & 9/9 & $<$.001 & .004 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\subsection{Comparison (b): effect of the amount of training data}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_learning_curves.pdf}
+  \caption{Comparison (b): test accuracy as the training share grows from 20\% to 80\% (mean $\pm$ 1 s.d.\ over three trials). The same plot for ROC AUC is Figure~\ref{fig:lc_auc} in the appendix.}
+  \label{fig:lc}
+\end{figure}
+
+Figure~\ref{fig:lc} plots test accuracy against the size of the training set. Going from the 20/80 to the 80/20 split raised mean test accuracy in 18 of the 20 dataset--classifier pairs and mean test AUC in all 20 (Figure~\ref{fig:lc_auc}). The average gain was $+1.7$ accuracy points. The two exceptions are within noise: RF on Bank ($-0.0002$) and LR on Wine ($-0.005$; LR underfits Wine, so extra data cannot help it).
+
+The size of the gain depends on how much learnable signal a dataset has, as the course notes predict (``more data helps, especially on difficult cases''):
+\begin{itemize}
+  \item \textbf{Wine} gains the most. The four non-linear models improve by 4.1--4.5 points (e.g.\ RF $0.844\rightarrow0.873\rightarrow0.889$, SVM $0.827\rightarrow0.857\rightarrow0.872$), a 25--29\% reduction in test error. Every non-linear model increases monotonically across the three partitions.
+  \item \textbf{Adult} improves monotonically for all five classifiers (+0.7 to +2.0 points). RF gains the most (+2.0), consistent with high-capacity ensembles needing more data.
+  \item \textbf{Student} is the most data-starved. At 20/80 each model is trained on only 129 students, and BST drops to 0.816, \emph{below} the baseline, before recovering to the best score (0.867) at 80/20. Its AUC rises from 0.630 to 0.828. Flexible models are hurt most by very small training sets.
+  \item \textbf{Bank} changes least (under 1 point), because accuracy there is capped close to the baseline. AUC still rises for every model (+0.013 to +0.038).
+\end{itemize}
+
+\subsection{Training, validation and test accuracy}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_train_val_test.pdf}
+  \caption{Training (dotted), cross-validation (dashed) and test (solid) accuracy of the selected model for every dataset (row) and classifier (column), against the training share. Each row shares a $y$-axis.}
+  \label{fig:tvt}
+\end{figure}
+
+Figure~\ref{fig:tvt} shows the three accuracies for the selected configuration of every run. Two things stand out.
+
+First, as the sanity check suggested in the project description, the flexible models can fit the training data perfectly: RF reaches a training accuracy of 1.000 on Bank, Wine and Student (0.997--1.000 on Adult, likely because some identical feature vectors carry different labels). KNN reaches 1.000 whenever distance weighting is selected, and BST reaches $\approx$1.000 on Wine at 50/50 and 80/20. A perfect training fit therefore does not imply poor generalisation. RF has the largest train--test gap of any model and still the best mean test accuracy. LR, by contrast, has nearly identical training and test accuracy on every dataset, the signature of a high-bias model.
+
+Second, cross-validation accuracy tracks test accuracy closely: averaged over all runs, validation and test accuracy differ by at most 0.0021 for every classifier (e.g.\ RF 0.8646 vs.\ 0.8642, SVM 0.8613 vs.\ 0.8603, BST 0.8606 vs.\ 0.8627). Model selection by 5-fold cross-validation was therefore not noticeably optimistic, even though the same folds were used to choose among up to 16 configurations.
+
+\subsection{Hyper-parameter selection}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_hparams_wine.pdf}
+  \caption{Cross-validation accuracy against hyper-parameters on Wine Quality (80/20 split, mean of three trials). Top: mean training-fold accuracy (dashed) and validation accuracy (solid). Bottom: validation accuracy over the two-dimensional SVM and BST grids (each heatmap has its own colour scale). The other datasets are in Appendix~\ref{app:hp}.}
+  \label{fig:hp_wine}
+\end{figure}
+
+Figure~\ref{fig:hp_wine} shows how validation accuracy responds to each hyper-parameter on Wine, and Appendix~\ref{app:hp} shows the other three datasets.
+\begin{itemize}
+  \item \textbf{RF is insensitive to its only parameter.} Validation accuracy varies by less than 0.003 across \texttt{max\_features} on Wine. This is why the selected value changes from trial to trial (Appendix~\ref{app:full}) at almost no cost. \citet{caruana2006} make the same point: random forests lose very little when model selection is imperfect.
+  \item \textbf{SVM is sensitive to $C$ and $\gamma$.} On Wine, validation accuracy ranges from 0.804 (every $\gamma$ at $C=0.01$, equal to predicting the majority class) to 0.870 at $C=10,\gamma=1$, a narrow corner of the grid. On Adult the best region is instead $\gamma=0.01$ to $0.1$, and $\gamma=1$ overfits (0.805). A grid that is too coarse or badly placed could cost SVM several points, which matches the course's warning that ``kernel-based SVM is sometimes sensitive to the hyper-parameters''.
+  \item \textbf{KNN prefers large $k$ and distance weighting.} On Wine, validation accuracy rises from 0.85 at $k=1$ to 0.876 for distance-weighted $k\geq15$, while uniform weighting declines with $k$. Distance weighting is selected in all nine Wine runs.
+  \item \textbf{LR shows a textbook bias--variance trade-off on Student} (Appendix~\ref{app:hp}). As $C$ grows, training-fold accuracy climbs from 0.846 to 0.883 while validation accuracy falls from 0.847 to 0.829: weak regularisation overfits the 17 one-hot-encoded categorical attributes. Cross-validation correctly selects a small $C$.
+  \item \textbf{BST needs depth on Wine but not on Adult.} Wine selects \texttt{max\_depth}$=8$ with learning rate 0.3 in all three 80/20 trials, while Adult mostly prefers shallow trees (depth 2--4), suggesting that the interactions in the chemistry data are more complex.
+\end{itemize}
+
+\subsection{Accuracy, class imbalance and degenerate classifiers}
+\label{sec:imbalance}
+
+In 15 of the 180 runs the tuned model's test accuracy equals the majority-class baseline exactly, which is consistent with predicting the majority class for every test example. Twelve of these are on Student (five SVM, three LR, three RF and one BST run), including SVM in all three 20/80 trials (selected $C=0.01$), LR with $C=10^{-4}$, and RF with \texttt{max\_features}$=1$. With about 26 students per validation fold and 85\% positives, the cross-validation estimate cannot tell a weak model apart from the constant classifier, so the most regularised option wins. The same happens twice for LR on Bank (with $C=10^{-4}$) and once for KNN.
+
+This is why we report AUC as well. Accuracy at a fixed threshold rewards predicting the majority class on imbalanced data, while AUC measures how well the model ranks examples. For example, RF on Student at 20/80 has accuracy 0.847, essentially equal to the 0.846 baseline, but an AUC of 0.782, so its scores carry real information. The normalised score has the same weakness: when the best accuracy is only 0.001--0.02 above the baseline, the denominator in Eq.~(1) is tiny and the score explodes. That is why Student is left out of the normalised column of Table~\ref{tab:overall}. \citet{caruana2006} faced the same issue and chose to average over eight metrics, several of them threshold-free.
+
+\subsection{Comparison with Caruana and Niculescu-Mizil (2006)}
+\label{sec:paper}
+
+\paragraph{Consistent findings.} (1) Our ordering by mean accuracy, RF $>$ BST $>$ SVM $>$ KNN $>$ LR, matches the uncalibrated ACC column of the paper exactly (Table~\ref{tab:overall}). (2) Tree ensembles take the top two places by both mean accuracy rank and mean AUC rank. (3) RF is the most robust method: it has the best mean AUC, the best AUC rank on three of the four datasets, and it is insensitive to its hyper-parameter. (4) SVMs are competitive but sensitive to their hyper-parameters. (5) No method wins every problem: each of RF, SVM, LR and BST is best on at least one dataset, in line with the paper's per-problem results (their Table 3) and the No Free Lunch theorem.
+
+\paragraph{Differences and their likely causes.} (1) \emph{Boosting on Adult.} The paper found that boosting full decision trees performed poorly on ADULT, where the first round of boosting already hurt and never recovered. In our study BST is the clear winner on Adult. The likely reason is the algorithm: we use gradient boosting with shrinkage (learning rate $\leq0.3$) and depth-limited trees, which avoids the overfitting of AdaBoost on full trees that the paper describes. (2) \emph{LR ahead of KNN on rank.} In the paper, KNN outranks LR overall. In our study LR wins on Bank and Student, where the signal is weak and mostly additive, and a strongly regularised linear model has the lowest variance. On average accuracy the paper's order (KNN $>$ LR) still holds. (3) \emph{Smaller margins.} Our datasets have high baselines (0.76--0.88) and we tune fewer hyper-parameter values, so absolute differences are smaller than in the paper. The paper also averages over eight metrics and calibrates the models, which we do not.
+
+\section{Conclusion}
+
+We compared five classifiers from \citet{caruana2006} on four UCI binary problems, three training/test partitions and three trials each, with hyper-parameters selected by 5-fold cross-validation. The results reproduce the main trends of the original study. Tree ensembles are the strongest overall: RF has the best mean test accuracy and the best mean AUC rank, and BST has the best mean accuracy rank. The ordering by mean accuracy, RF $>$ BST $>$ SVM $>$ KNN $>$ LR, matches the paper's ordering of the same five methods. KNN performs well on the low-dimensional, all-numeric Wine data but is last on rank overall. SVMs are competitive but depend strongly on $C$ and $\gamma$. More training data improves test accuracy in 18 of 20 cases and test AUC in all 20, most on the hardest problem (Wine).
+
+\paragraph{Limitations.} Three trials per partition give limited statistical power, and the significance tests are uncorrected. We subsampled Bank and Adult to 5{,}000 rows, used smaller grids than the paper, and did not calibrate the models. The datasets have high majority baselines, which compress accuracy differences. Repeating the study with more trials, the paper's full grids, calibration (Platt scaling \citep{platt1999} or isotonic regression) and threshold-free metrics on larger, more balanced datasets would sharpen the comparison.
+
+\section*{Bonus points}
+
+We believe this project goes beyond the basic requirement (3 classifiers $\times$ 3 datasets, accuracy only) in the following ways:
+\begin{enumerate}
+  \item \textbf{More classifiers and datasets.} Five classifiers (RF, SVM, KNN, LR, BST) on four datasets (Bank, Wine, Student, Adult), meeting the ``$\geq5$ classifiers and $\geq4$ datasets'' criterion for an extensive empirical study. That is 180 cross-validated grid searches and about 10{,}000 trained models, all with complete results reported (Appendix~\ref{app:full}).
+  \item \textbf{A direct link to the original paper.} Adult is one of the eleven problems of \citet{caruana2006}, and Bank and Adult were subsampled to the paper's 5{,}000 cases. This allows a like-for-like comparison, which reproduces the paper's ordering of the five methods exactly and explains the one notable disagreement (boosting on Adult).
+  \item \textbf{A second metric and a baseline.} Every result is reported with ROC AUC (one of the paper's ordering metrics) as well as accuracy, and against a majority-class baseline. This exposed the 15 runs where tuning collapsed to the constant classifier, and the cases where accuracy and AUC disagree (Bank, Student).
+  \item \textbf{Statistical testing.} Paired $t$-tests and Wilcoxon signed-rank tests on shared splits, separating real differences (Wine, Adult) from noise (Student) and from statistically significant but small ones (Bank).
+  \item \textbf{Careful data preparation.} Removal of label-leaking attributes (\texttt{duration} on Bank; $G1$, $G2$ on Student), normalisation of the Adult labels, explicit handling of missing values, and preprocessing fit inside cross-validation so that no statistics leak from validation or test folds.
+  \item \textbf{Thorough reporting of tuning.} Training and validation accuracy curves for every hyper-parameter value of every classifier on every dataset (Figure~\ref{fig:hp_wine} and Appendix~\ref{app:hp}), plus the selected hyper-parameters for all 180 runs.
+\end{enumerate}
+
+\FloatBarrier
+{
+\small
+\begin{thebibliography}{99}
+
+\bibitem[Breiman(2001)]{breiman2001}
+L.~Breiman.
+\newblock Random forests.
+\newblock \emph{Machine Learning}, 45(1):5--32, 2001.
+
+\bibitem[Caruana and Niculescu-Mizil(2006)]{caruana2006}
+R.~Caruana and A.~Niculescu-Mizil.
+\newblock An empirical comparison of supervised learning algorithms.
+\newblock In \emph{Proceedings of the 23rd International Conference on Machine Learning (ICML)}, pages 161--168, 2006.
+
+\bibitem[Caruana et~al.(2008)Caruana, Karampatziakis, and Yessenalina]{caruana2008}
+R.~Caruana, N.~Karampatziakis, and A.~Yessenalina.
+\newblock An empirical evaluation of supervised learning in high dimensions.
+\newblock In \emph{Proceedings of the 25th International Conference on Machine Learning (ICML)}, pages 96--103, 2008.
+
+\bibitem[Cortes and Vapnik(1995)]{cortes1995}
+C.~Cortes and V.~Vapnik.
+\newblock Support-vector networks.
+\newblock \emph{Machine Learning}, 20(3):273--297, 1995.
+
+\bibitem[Cortez and Silva(2008)]{cortez2008}
+P.~Cortez and A.~Silva.
+\newblock Using data mining to predict secondary school student performance.
+\newblock In \emph{Proceedings of the 5th Future Business Technology Conference (FUBUTEC)}, pages 5--12, 2008.
+
+\bibitem[Cortez et~al.(2009)Cortez, Cerdeira, Almeida, Matos, and Reis]{cortez2009}
+P.~Cortez, A.~Cerdeira, F.~Almeida, T.~Matos, and J.~Reis.
+\newblock Modeling wine preferences by data mining from physicochemical properties.
+\newblock \emph{Decision Support Systems}, 47(4):547--553, 2009.
+
+\bibitem[Dua and Graff(2019)]{dua2019}
+D.~Dua and C.~Graff.
+\newblock {UCI} Machine Learning Repository.
+\newblock University of California, Irvine, School of Information and Computer Sciences, 2019.
+\newblock \url{http://archive.ics.uci.edu/ml}.
+
+\bibitem[Friedman(2001)]{friedman2001}
+J.~H. Friedman.
+\newblock Greedy function approximation: a gradient boosting machine.
+\newblock \emph{Annals of Statistics}, 29(5):1189--1232, 2001.
+
+\bibitem[Ke et~al.(2017)]{ke2017}
+G.~Ke, Q.~Meng, T.~Finley, T.~Wang, W.~Chen, W.~Ma, Q.~Ye, and T.-Y. Liu.
+\newblock {LightGBM}: a highly efficient gradient boosting decision tree.
+\newblock In \emph{Advances in Neural Information Processing Systems 30}, pages 3146--3154, 2017.
+
+\bibitem[Kohavi(1996)]{kohavi1996}
+R.~Kohavi.
+\newblock Scaling up the accuracy of naive-{B}ayes classifiers: a decision-tree hybrid.
+\newblock In \emph{Proceedings of the 2nd International Conference on Knowledge Discovery and Data Mining (KDD)}, pages 202--207, 1996.
+
+\bibitem[Moro et~al.(2014)Moro, Cortez, and Rita]{moro2014}
+S.~Moro, P.~Cortez, and P.~Rita.
+\newblock A data-driven approach to predict the success of bank telemarketing.
+\newblock \emph{Decision Support Systems}, 62:22--31, 2014.
+
+\bibitem[Pedregosa et~al.(2011)]{pedregosa2011}
+F.~Pedregosa, G.~Varoquaux, A.~Gramfort, V.~Michel, B.~Thirion, O.~Grisel, M.~Blondel, P.~Prettenhofer, R.~Weiss, V.~Dubourg, J.~Vanderplas, A.~Passos, D.~Cournapeau, M.~Brucher, M.~Perrot, and E.~Duchesnay.
+\newblock Scikit-learn: machine learning in {P}ython.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\bibitem[Platt(1999)]{platt1999}
+J.~Platt.
+\newblock Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods.
+\newblock In \emph{Advances in Large Margin Classifiers}, pages 61--74. MIT Press, 1999.
+
+\bibitem[Wolpert(1996)]{wolpert1996}
+D.~H. Wolpert.
+\newblock The lack of a priori distinctions between learning algorithms.
+\newblock \emph{Neural Computation}, 8(7):1341--1390, 1996.
+
+\end{thebibliography}
+}
+
+\newpage
+\appendix
+
+\section{Full results}
+\label{app:full}
+
+Tables~\ref{tab:full_bank}--\ref{tab:full_adult} report mean $\pm$ standard deviation over three trials of training accuracy, 5-fold cross-validation accuracy of the selected configuration, test accuracy and test ROC AUC, followed by the hyper-parameters selected in trials 0, 1 and 2. Abbreviations: mf = \texttt{max\_features}; k = \texttt{n\_neighbors}; w = weights (u = uniform, d = distance); lr = learning rate; d = max depth.
+
+\begin{table}[h]
+  \caption{Full results on Bank Marketing (majority baseline 0.883).}
+  \label{tab:full_bank}
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{llccccl}
+    \toprule
+    Split & Model & Train acc. & CV acc. & Test acc. & Test AUC & Selected hyper-parameters (trials 0; 1; 2) \\
+    \midrule
+20/80 & RF & 1.000$\pm$0.000 & 0.892$\pm$0.004 & 0.891$\pm$0.002 & 0.746$\pm$0.005 & {\scriptsize mf=6; mf=10; mf=4} \\
+20/80 & SVM & 0.901$\pm$0.007 & 0.892$\pm$0.006 & 0.891$\pm$0.002 & 0.715$\pm$0.004 & {\scriptsize C=10,$\gamma$=0.01; C=10,$\gamma$=0.01; C=1,$\gamma$=0.1} \\
+20/80 & KNN & 0.939$\pm$0.054 & 0.887$\pm$0.002 & 0.882$\pm$0.006 & 0.665$\pm$0.014 & {\scriptsize k=9,w=d; k=3,w=u; k=9,w=u} \\
+20/80 & LR & 0.889$\pm$0.010 & 0.887$\pm$0.007 & 0.886$\pm$0.004 & 0.705$\pm$0.029 & {\scriptsize C=1; C=0.0001; C=0.0001} \\
+20/80 & BST & 0.930$\pm$0.043 & 0.890$\pm$0.005 & 0.889$\pm$0.003 & 0.731$\pm$0.010 & {\scriptsize lr=0.03,d=8; lr=0.03,d=2; lr=0.03,d=4} \\
+\midrule
+50/50 & RF & 1.000$\pm$0.000 & 0.893$\pm$0.004 & 0.886$\pm$0.001 & 0.747$\pm$0.014 & {\scriptsize mf=6; mf=1; mf=8} \\
+50/50 & SVM & 0.897$\pm$0.001 & 0.894$\pm$0.003 & 0.891$\pm$0.003 & 0.730$\pm$0.007 & {\scriptsize C=10,$\gamma$=0.01; C=10,$\gamma$=0.01; C=10,$\gamma$=0.01} \\
+50/50 & KNN & 0.964$\pm$0.063 & 0.890$\pm$0.001 & 0.887$\pm$0.001 & 0.719$\pm$0.007 & {\scriptsize k=25,w=d; k=15,w=u; k=15,w=d} \\
+50/50 & LR & 0.894$\pm$0.002 & 0.892$\pm$0.002 & 0.890$\pm$0.001 & 0.735$\pm$0.008 & {\scriptsize C=1; C=10; C=0.1} \\
+50/50 & BST & 0.905$\pm$0.009 & 0.893$\pm$0.004 & 0.887$\pm$0.002 & 0.749$\pm$0.013 & {\scriptsize lr=0.1,d=2; lr=0.03,d=2; lr=0.1,d=2} \\
+\midrule
+80/20 & RF & 1.000$\pm$0.000 & 0.892$\pm$0.002 & 0.890$\pm$0.001 & 0.760$\pm$0.031 & {\scriptsize mf=8; mf=8; mf=8} \\
+80/20 & SVM & 0.894$\pm$0.001 & 0.893$\pm$0.001 & 0.894$\pm$0.004 & 0.748$\pm$0.014 & {\scriptsize C=10,$\gamma$=0.01; C=10,$\gamma$=0.01; C=10,$\gamma$=0.01} \\
+80/20 & KNN & 0.892$\pm$0.004 & 0.889$\pm$0.000 & 0.884$\pm$0.004 & 0.704$\pm$0.028 & {\scriptsize k=15,w=u; k=9,w=u; k=25,w=u} \\
+80/20 & LR & 0.894$\pm$0.001 & 0.892$\pm$0.002 & 0.895$\pm$0.005 & 0.738$\pm$0.016 & {\scriptsize C=100; C=10; C=100} \\
+80/20 & BST & 0.908$\pm$0.014 & 0.894$\pm$0.003 & 0.890$\pm$0.002 & 0.757$\pm$0.011 & {\scriptsize lr=0.03,d=2; lr=0.03,d=8; lr=0.1,d=2} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[h]
+  \caption{Full results on Wine Quality (majority baseline 0.803).}
+  \label{tab:full_wine}
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{llccccl}
+    \toprule
+    Split & Model & Train acc. & CV acc. & Test acc. & Test AUC & Selected hyper-parameters (trials 0; 1; 2) \\
+    \midrule
+20/80 & RF & 1.000$\pm$0.000 & 0.842$\pm$0.005 & 0.844$\pm$0.004 & 0.855$\pm$0.014 & {\scriptsize mf=1; mf=8; mf=10} \\
+20/80 & SVM & 0.954$\pm$0.050 & 0.833$\pm$0.001 & 0.827$\pm$0.006 & 0.797$\pm$0.006 & {\scriptsize C=10,$\gamma$=1; C=10,$\gamma$=0.1; C=1,$\gamma$=1} \\
+20/80 & KNN & 1.000$\pm$0.000 & 0.837$\pm$0.004 & 0.840$\pm$0.002 & 0.852$\pm$0.004 & {\scriptsize k=15,w=d; k=35,w=d; k=25,w=d} \\
+20/80 & LR & 0.824$\pm$0.005 & 0.819$\pm$0.004 & 0.815$\pm$0.001 & 0.807$\pm$0.004 & {\scriptsize C=10; C=0.1; C=0.1} \\
+20/80 & BST & 0.957$\pm$0.048 & 0.835$\pm$0.012 & 0.835$\pm$0.003 & 0.849$\pm$0.005 & {\scriptsize lr=0.03,d=4; lr=0.03,d=8; lr=0.03,d=8} \\
+\midrule
+50/50 & RF & 1.000$\pm$0.000 & 0.867$\pm$0.005 & 0.873$\pm$0.004 & 0.899$\pm$0.004 & {\scriptsize mf=8; mf=1; mf=1} \\
+50/50 & SVM & 0.999$\pm$0.000 & 0.852$\pm$0.010 & 0.857$\pm$0.001 & 0.842$\pm$0.005 & {\scriptsize C=10,$\gamma$=1; C=10,$\gamma$=1; C=10,$\gamma$=1} \\
+50/50 & KNN & 1.000$\pm$0.000 & 0.861$\pm$0.008 & 0.867$\pm$0.005 & 0.894$\pm$0.002 & {\scriptsize k=15,w=d; k=51,w=d; k=51,w=d} \\
+50/50 & LR & 0.820$\pm$0.002 & 0.819$\pm$0.002 & 0.816$\pm$0.002 & 0.811$\pm$0.006 & {\scriptsize C=0.1; C=10; C=10} \\
+50/50 & BST & 1.000$\pm$0.000 & 0.859$\pm$0.004 & 0.861$\pm$0.006 & 0.885$\pm$0.009 & {\scriptsize lr=0.1,d=8; lr=0.3,d=8; lr=0.1,d=8} \\
+\midrule
+80/20 & RF & 1.000$\pm$0.000 & 0.883$\pm$0.003 & 0.889$\pm$0.002 & 0.920$\pm$0.004 & {\scriptsize mf=2; mf=2; mf=2} \\
+80/20 & SVM & 0.999$\pm$0.000 & 0.870$\pm$0.003 & 0.872$\pm$0.004 & 0.871$\pm$0.010 & {\scriptsize C=10,$\gamma$=1; C=10,$\gamma$=1; C=10,$\gamma$=1} \\
+80/20 & KNN & 1.000$\pm$0.000 & 0.877$\pm$0.003 & 0.881$\pm$0.005 & 0.915$\pm$0.008 & {\scriptsize k=35,w=d; k=15,w=d; k=25,w=d} \\
+80/20 & LR & 0.821$\pm$0.001 & 0.820$\pm$0.002 & 0.810$\pm$0.003 & 0.812$\pm$0.007 & {\scriptsize C=1; C=0.1; C=1} \\
+80/20 & BST & 1.000$\pm$0.000 & 0.877$\pm$0.006 & 0.879$\pm$0.004 & 0.906$\pm$0.004 & {\scriptsize lr=0.3,d=8; lr=0.3,d=8; lr=0.3,d=8} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[h]
+  \caption{Full results on Student Performance (majority baseline 0.846).}
+  \label{tab:full_student}
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{llccccl}
+    \toprule
+    Split & Model & Train acc. & CV acc. & Test acc. & Test AUC & Selected hyper-parameters (trials 0; 1; 2) \\
+    \midrule
+20/80 & RF & 1.000$\pm$0.000 & 0.845$\pm$0.000 & 0.847$\pm$0.001 & 0.782$\pm$0.027 & {\scriptsize mf=1; mf=1; mf=1} \\
+20/80 & SVM & 0.845$\pm$0.000 & 0.845$\pm$0.000 & 0.846$\pm$0.000 & 0.679$\pm$0.100 & {\scriptsize C=0.01,$\gamma$=0.001; C=0.01,$\gamma$=0.001; C=0.01,$\gamma$=0.001} \\
+20/80 & KNN & 0.855$\pm$0.012 & 0.850$\pm$0.009 & 0.842$\pm$0.013 & 0.648$\pm$0.043 & {\scriptsize k=9,w=u; k=5,w=u; k=3,w=u} \\
+20/80 & LR & 0.855$\pm$0.018 & 0.847$\pm$0.004 & 0.849$\pm$0.006 & 0.762$\pm$0.020 & {\scriptsize C=0.1; C=0.0001; C=0.0001} \\
+20/80 & BST & 0.959$\pm$0.053 & 0.799$\pm$0.007 & 0.816$\pm$0.017 & 0.630$\pm$0.070 & {\scriptsize lr=0.1,d=2; lr=0.03,d=4; lr=0.03,d=2} \\
+\midrule
+50/50 & RF & 1.000$\pm$0.000 & 0.859$\pm$0.006 & 0.846$\pm$0.003 & 0.826$\pm$0.025 & {\scriptsize mf=4; mf=1; mf=6} \\
+50/50 & SVM & 0.971$\pm$0.037 & 0.853$\pm$0.002 & 0.847$\pm$0.008 & 0.803$\pm$0.023 & {\scriptsize C=1,$\gamma$=0.1; C=10,$\gamma$=0.1; C=10,$\gamma$=0.01} \\
+50/50 & KNN & 0.903$\pm$0.084 & 0.850$\pm$0.004 & 0.858$\pm$0.003 & 0.753$\pm$0.051 & {\scriptsize k=9,w=d; k=15,w=u; k=9,w=u} \\
+50/50 & LR & 0.855$\pm$0.013 & 0.847$\pm$0.002 & 0.848$\pm$0.002 & 0.805$\pm$0.038 & {\scriptsize C=0.01; C=0.0001; C=1} \\
+50/50 & BST & 0.914$\pm$0.043 & 0.846$\pm$0.012 & 0.848$\pm$0.012 & 0.815$\pm$0.042 & {\scriptsize lr=0.03,d=2; lr=0.03,d=4; lr=0.03,d=2} \\
+\midrule
+80/20 & RF & 1.000$\pm$0.000 & 0.852$\pm$0.004 & 0.851$\pm$0.012 & 0.862$\pm$0.019 & {\scriptsize mf=10; mf=2; mf=2} \\
+80/20 & SVM & 0.992$\pm$0.013 & 0.849$\pm$0.001 & 0.851$\pm$0.016 & 0.845$\pm$0.024 & {\scriptsize C=10,$\gamma$=0.1; C=1,$\gamma$=0.1; C=10,$\gamma$=0.1} \\
+80/20 & KNN & 0.901$\pm$0.086 & 0.850$\pm$0.003 & 0.849$\pm$0.018 & 0.744$\pm$0.077 & {\scriptsize k=5,w=d; k=15,w=u; k=9,w=u} \\
+80/20 & LR & 0.860$\pm$0.009 & 0.850$\pm$0.002 & 0.864$\pm$0.012 & 0.835$\pm$0.043 & {\scriptsize C=0.1; C=0.1; C=0.01} \\
+80/20 & BST & 0.966$\pm$0.006 & 0.848$\pm$0.008 & 0.867$\pm$0.004 & 0.828$\pm$0.035 & {\scriptsize lr=0.03,d=4; lr=0.03,d=4; lr=0.03,d=4} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[h]
+  \caption{Full results on Adult (majority baseline 0.761).}
+  \label{tab:full_adult}
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{llccccl}
+    \toprule
+    Split & Model & Train acc. & CV acc. & Test acc. & Test AUC & Selected hyper-parameters (trials 0; 1; 2) \\
+    \midrule
+20/80 & RF & 1.000$\pm$0.001 & 0.846$\pm$0.016 & 0.842$\pm$0.002 & 0.887$\pm$0.005 & {\scriptsize mf=6; mf=8; mf=10} \\
+20/80 & SVM & 0.871$\pm$0.007 & 0.853$\pm$0.001 & 0.843$\pm$0.001 & 0.893$\pm$0.003 & {\scriptsize C=10,$\gamma$=0.01; C=10,$\gamma$=0.01; C=10,$\gamma$=0.01} \\
+20/80 & KNN & 0.902$\pm$0.085 & 0.839$\pm$0.009 & 0.831$\pm$0.005 & 0.876$\pm$0.007 & {\scriptsize k=15,w=u; k=25,w=u; k=15,w=d} \\
+20/80 & LR & 0.864$\pm$0.005 & 0.851$\pm$0.001 & 0.843$\pm$0.004 & 0.895$\pm$0.004 & {\scriptsize C=1; C=0.1; C=1} \\
+20/80 & BST & 0.890$\pm$0.018 & 0.860$\pm$0.007 & 0.853$\pm$0.004 & 0.901$\pm$0.002 & {\scriptsize lr=0.03,d=4; lr=0.03,d=2; lr=0.1,d=2} \\
+\midrule
+50/50 & RF & 0.999$\pm$0.001 & 0.848$\pm$0.005 & 0.848$\pm$0.004 & 0.894$\pm$0.001 & {\scriptsize mf=8; mf=10; mf=8} \\
+50/50 & SVM & 0.868$\pm$0.009 & 0.850$\pm$0.002 & 0.850$\pm$0.002 & 0.897$\pm$0.006 & {\scriptsize C=10,$\gamma$=0.01; C=10,$\gamma$=0.01; C=1,$\gamma$=0.1} \\
+50/50 & KNN & 0.999$\pm$0.001 & 0.839$\pm$0.005 & 0.836$\pm$0.005 & 0.885$\pm$0.002 & {\scriptsize k=51,w=d; k=51,w=d; k=51,w=d} \\
+50/50 & LR & 0.855$\pm$0.001 & 0.845$\pm$0.001 & 0.848$\pm$0.002 & 0.900$\pm$0.003 & {\scriptsize C=1; C=10; C=1} \\
+50/50 & BST & 0.899$\pm$0.016 & 0.863$\pm$0.005 & 0.859$\pm$0.004 & 0.908$\pm$0.003 & {\scriptsize lr=0.1,d=4; lr=0.03,d=4; lr=0.03,d=8} \\
+\midrule
+80/20 & RF & 0.997$\pm$0.000 & 0.855$\pm$0.002 & 0.863$\pm$0.009 & 0.907$\pm$0.009 & {\scriptsize mf=10; mf=10; mf=10} \\
+80/20 & SVM & 0.867$\pm$0.006 & 0.851$\pm$0.001 & 0.854$\pm$0.008 & 0.902$\pm$0.005 & {\scriptsize C=10,$\gamma$=0.01; C=1,$\gamma$=0.1; C=1,$\gamma$=0.1} \\
+80/20 & KNN & 0.997$\pm$0.000 & 0.842$\pm$0.001 & 0.843$\pm$0.003 & 0.886$\pm$0.007 & {\scriptsize k=51,w=d; k=9,w=d; k=35,w=d} \\
+80/20 & LR & 0.853$\pm$0.003 & 0.848$\pm$0.002 & 0.850$\pm$0.006 & 0.903$\pm$0.010 & {\scriptsize C=0.1; C=0.1; C=1} \\
+80/20 & BST & 0.873$\pm$0.002 & 0.864$\pm$0.003 & 0.867$\pm$0.006 & 0.920$\pm$0.014 & {\scriptsize lr=0.03,d=4; lr=0.1,d=2; lr=0.1,d=2} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[h]
+  \caption{Mean test ROC AUC over three trials (bold = best in row).}
+  \label{tab:auc}
+  \centering
+  \small
+  \begin{tabular}{llccccc}
+    \toprule
+    Dataset & Train/test & RF & SVM & KNN & LR & BST \\
+    \midrule
+\multirow{3}{*}{Bank Marketing} & 20/80 & \textbf{0.746} & 0.715 & 0.665 & 0.705 & 0.731 \\
+ & 50/50 & 0.747 & 0.730 & 0.719 & 0.735 & \textbf{0.749} \\
+ & 80/20 & \textbf{0.760} & 0.748 & 0.704 & 0.738 & 0.757 \\
+\midrule
+\multirow{3}{*}{Wine Quality} & 20/80 & \textbf{0.855} & 0.797 & 0.852 & 0.807 & 0.849 \\
+ & 50/50 & \textbf{0.899} & 0.842 & 0.894 & 0.811 & 0.885 \\
+ & 80/20 & \textbf{0.920} & 0.871 & 0.915 & 0.812 & 0.906 \\
+\midrule
+\multirow{3}{*}{Student Performance} & 20/80 & \textbf{0.782} & 0.679 & 0.648 & 0.762 & 0.630 \\
+ & 50/50 & \textbf{0.826} & 0.803 & 0.753 & 0.805 & 0.815 \\
+ & 80/20 & \textbf{0.862} & 0.845 & 0.744 & 0.835 & 0.828 \\
+\midrule
+\multirow{3}{*}{Adult} & 20/80 & 0.887 & 0.893 & 0.876 & 0.895 & \textbf{0.901} \\
+ & 50/50 & 0.894 & 0.897 & 0.885 & 0.900 & \textbf{0.908} \\
+ & 80/20 & 0.907 & 0.902 & 0.886 & 0.903 & \textbf{0.920} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_learning_curves_auc.pdf}
+  \caption{Comparison (b) measured with test ROC AUC (mean $\pm$ 1 s.d.\ over three trials). AUC increases with training size for every dataset--classifier pair.}
+  \label{fig:lc_auc}
+\end{figure}
+
+\FloatBarrier
+\section{Hyper-parameter curves for the other datasets}
+\label{app:hp}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_hparams_bank.pdf}
+  \caption{Cross-validation accuracy against hyper-parameters on Bank Marketing (80/20 split, mean of three trials).}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_hparams_student.pdf}
+  \caption{Cross-validation accuracy against hyper-parameters on Student Performance (80/20 split, mean of three trials). LR (top centre) shows overfitting as $C$ increases; the SVM heatmap spans only 0.841--0.848, so its colour differences are tiny.}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_hparams_adult.pdf}
+  \caption{Cross-validation accuracy against hyper-parameters on Adult (80/20 split, mean of three trials).}
+\end{figure}
+
+\FloatBarrier
+\section{Reproducibility}
+
+All experiments are in the accompanying notebook \texttt{118proj.ipynb} (Python, scikit-learn, pandas, matplotlib). Random seeds are fixed for subsampling (seed 0), train/test splits and cross-validation folds (seed = trial index), and model randomness (seed 0). The figures and tables in this report were generated from the saved results by \texttt{make\_figures.py}.
+
+\end{document}
