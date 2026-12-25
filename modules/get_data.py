@@ -1,4 +1,4 @@
-"""Download the three UCI datasets used in this project into data/00-raw/.
+"""Download the four UCI datasets used in this project into data/00-raw/.
 
 Run from the repository root:
     python modules/get_data.py
@@ -6,7 +6,7 @@ Run from the repository root:
 import os
 from ucimlrepo import fetch_ucirepo
 
-DATASETS = {"bank": 222, "wine": 186, "student": 320}
+DATASETS = {"bank": 222, "wine": 186, "student": 320, "adult": 2}
 
 
 def get_raw(destination_directory=os.path.join("data", "00-raw")):
